@@ -68,89 +68,19 @@ class Database:
             logger.error(f"❌ Error getting users count: {e}")
             return 0
 
-    # === EXTENDED USER METHODS ===
-
-    async def update_user_info(self, user_id: int, email: str = None, phone: str = None):
-        """Обновление информации о пользователе"""
-        try:
-            async with self.pool.acquire() as conn:
-                query = '''
-                    UPDATE users SET 
-                    email = COALESCE($2, email),
-                    phone = COALESCE($3, phone),
-                    updated_at = CURRENT_TIMESTAMP
-                    WHERE user_id = $1
-                '''
-                await conn.execute(query, user_id, email, phone)
-        except Exception as e:
-            logger.error(f"❌ Error updating user info: {e}")
-
-    async def update_user_activity(self, user_id: int):
-        """Обновление времени последней активности"""
-        try:
-            async with self.pool.acquire() as conn:
-                await conn.execute(
-                    'UPDATE users SET last_activity = CURRENT_TIMESTAMP WHERE user_id = $1',
-                    user_id
-                )
-        except Exception as e:
-            logger.error(f"❌ Error updating user activity: {e}")
-
-    async def update_user_bot_status(self, user_id: int, status: str):
-        """Обновление статуса пользователя в боте"""
-        try:
-            async with self.pool.acquire() as conn:
-                await conn.execute(
-                    'UPDATE users SET bot_status = $1 WHERE user_id = $2',
-                    status, user_id
-                )
-        except Exception as e:
-            logger.error(f"❌ Error updating user bot status: {e}")
-
-    async def get_user_stats(self, user_id: int) -> Dict:
-        """Получение статистики пользователя"""
-        try:
-            async with self.pool.acquire() as conn:
-                # Основная информация о пользователе
-                user_info = await conn.fetchrow('''
-                    SELECT first_name, last_name, email, phone, bot_status, 
-                           total_payments, total_spent, last_activity
-                    FROM users WHERE user_id = $1
-                ''', user_id)
-
-                # Активные подписки
-                active_subs = await conn.fetchval('''
-                    SELECT COUNT(*) FROM subscriptions 
-                    WHERE user_id = $1 AND status = 'active'
-                ''', user_id)
-
-                # История платежей
-                payment_history = await conn.fetch('''
-                    SELECT amount, status, created_at 
-                    FROM payments 
-                    WHERE user_id = $1 
-                    ORDER BY created_at DESC 
-                    LIMIT 10
-                ''', user_id)
-
-                return {
-                    'user_info': dict(user_info) if user_info else {},
-                    'active_subscriptions': active_subs,
-                    'payment_history': [dict(row) for row in payment_history]
-                }
-        except Exception as e:
-            logger.error(f"❌ Error getting user stats: {e}")
-            return {}
-
     # === PRODUCT METHODS ===
 
     async def get_all_products(self) -> List[Dict]:
         """Получение всех активных продуктов"""
         try:
             async with self.pool.acquire() as conn:
+                print("🔄 Fetching all active products from DB...")  # DEBUG
                 rows = await conn.fetch('SELECT * FROM products WHERE is_active = TRUE ORDER BY id')
-                return [dict(row) for row in rows]
+                products = [dict(row) for row in rows]
+                print(f"✅ Found {len(products)} active products in DB")  # DEBUG
+                return products
         except Exception as e:
+            print(f"❌ Error getting products from DB: {e}")  # DEBUG
             logger.error(f"❌ Error getting products: {e}")
             return []
 
@@ -171,6 +101,9 @@ class Database:
         """Добавление продукта"""
         try:
             async with self.pool.acquire() as conn:
+                print(f"🔄 Adding product to DB: {product_data}")  # DEBUG
+
+                # Вставляем продукт с явным указанием is_active = TRUE
                 await conn.execute('''
                     INSERT INTO products (product_id, name, price, description, button_text, duration_days, is_active)
                     VALUES ($1, $2, $3, $4, $5, $6, TRUE)
@@ -180,13 +113,20 @@ class Database:
                     description = EXCLUDED.description,
                     button_text = EXCLUDED.button_text,
                     duration_days = EXCLUDED.duration_days,
-                    is_active = TRUE,
+                    is_active = TRUE,  -- Всегда устанавливаем активным при обновлении
                     updated_at = CURRENT_TIMESTAMP
-                ''', product_data['product_id'], product_data['name'], product_data['price'],
-                                   product_data['description'], product_data['button_text'],
+                ''',
+                                   product_data['product_id'],
+                                   product_data['name'],
+                                   product_data['price'],
+                                   product_data['description'],
+                                   product_data['button_text'],
                                    product_data.get('duration_days', 30))
+
+                print("✅ Product added to DB successfully")  # DEBUG
+
         except Exception as e:
-            logger.error(f"❌ Error adding product: {e}")
+            print(f"❌ Error adding product to DB: {e}")  # DEBUG
             raise
 
     async def update_product(self, product_id: str, update_data: Dict):
@@ -233,31 +173,10 @@ class Database:
             logger.error(f"❌ Error getting products count: {e}")
             return 0
 
-    # === EXTENDED SUBSCRIPTION METHODS ===
-
-    async def create_subscription_with_status(self, user_id: int, product_id: str,
-                                              email: str = None, status: str = 'new'):
-        """Создание подписки со статусом"""
-        try:
-            async with self.pool.acquire() as conn:
-                product = await self.get_product(product_id)
-                if not product:
-                    raise ValueError(f"Product {product_id} not found")
-
-                duration_days = product.get('duration_days', 30)
-                expiry_date = datetime.now() + timedelta(days=duration_days)
-
-                await conn.execute('''
-                    INSERT INTO subscriptions 
-                    (user_id, product_id, expiry_date, email, payment_status, status)
-                    VALUES ($1, $2, $3, $4, $5, $6)
-                ''', user_id, product_id, expiry_date, email, status, status)
-        except Exception as e:
-            logger.error(f"❌ Error creating subscription with status: {e}")
-            raise
+    # === SUBSCRIPTION METHODS ===
 
     async def add_subscription(self, user_id: int, product_id: str, payment_id: str = None):
-        """Добавление подписки (старый метод для обратной совместимости)"""
+        """Добавление подписки"""
         try:
             async with self.pool.acquire() as conn:
                 product = await self.get_product(product_id)
@@ -268,30 +187,11 @@ class Database:
                 expiry_date = datetime.now() + timedelta(days=duration_days)
 
                 await conn.execute('''
-                    INSERT INTO subscriptions (user_id, product_id, expiry_date, payment_id, status, payment_status)
-                    VALUES ($1, $2, $3, $4, 'active', 'paid')
+                    INSERT INTO subscriptions (user_id, product_id, expiry_date, payment_id)
+                    VALUES ($1, $2, $3, $4)
                 ''', user_id, product_id, expiry_date, payment_id)
         except Exception as e:
             logger.error(f"❌ Error adding subscription: {e}")
-            raise
-
-    async def update_subscription_status(self, subscription_id: int, status: str,
-                                         payment_status: str = None, unsubscribe_reason: str = None):
-        """Обновление статуса подписки"""
-        try:
-            async with self.pool.acquire() as conn:
-                query = '''
-                    UPDATE subscriptions SET 
-                    status = $2,
-                    payment_status = COALESCE($3, payment_status),
-                    unsubscribe_reason = COALESCE($4, unsubscribe_reason),
-                    unsubscribe_date = CASE WHEN $2 = 'unsubscribed' THEN CURRENT_TIMESTAMP ELSE unsubscribe_date END,
-                    updated_at = CURRENT_TIMESTAMP
-                    WHERE id = $1
-                '''
-                await conn.execute(query, subscription_id, status, payment_status, unsubscribe_reason)
-        except Exception as e:
-            logger.error(f"❌ Error updating subscription status: {e}")
             raise
 
     async def get_user_subscriptions(self, user_id: int) -> List[Dict]:
@@ -308,42 +208,6 @@ class Database:
                 return [dict(row) for row in rows]
         except Exception as e:
             logger.error(f"❌ Error getting user subscriptions: {e}")
-            return []
-
-    async def get_subscriptions_by_status(self, status: str) -> List[Dict]:
-        """Получение подписок по статусу"""
-        try:
-            async with self.pool.acquire() as conn:
-                rows = await conn.fetch('''
-                    SELECT s.*, u.first_name, u.last_name, u.email as user_email, 
-                           u.username, p.name as product_name, p.price
-                    FROM subscriptions s
-                    JOIN users u ON s.user_id = u.user_id
-                    JOIN products p ON s.product_id = p.product_id
-                    WHERE s.status = $1
-                    ORDER BY s.created_at DESC
-                ''', status)
-                return [dict(row) for row in rows]
-        except Exception as e:
-            logger.error(f"❌ Error getting subscriptions by status: {e}")
-            return []
-
-    async def get_user_subscriptions_detailed(self, user_id: int) -> List[Dict]:
-        """Получение детальной информации о подписках пользователя"""
-        try:
-            async with self.pool.acquire() as conn:
-                rows = await conn.fetch('''
-                    SELECT s.*, p.name as product_name, p.price, p.description,
-                           p.duration_days, u.email as user_email
-                    FROM subscriptions s
-                    JOIN products p ON s.product_id = p.product_id
-                    JOIN users u ON s.user_id = u.user_id
-                    WHERE s.user_id = $1
-                    ORDER BY s.created_at DESC
-                ''', user_id)
-                return [dict(row) for row in rows]
-        except Exception as e:
-            logger.error(f"❌ Error getting user subscriptions detailed: {e}")
             return []
 
     async def get_all_subscriptions(self) -> List[Dict]:
@@ -371,67 +235,22 @@ class Database:
             logger.error(f"❌ Error getting active subscriptions count: {e}")
             return 0
 
-    # === PAYMENT METHODS ===
-
-    async def create_payment(self, user_id: int, product_id: str, amount: int,
-                             payment_method: str = None, external_id: str = None) -> int:
-        """Создание записи о платеже"""
+    async def update_subscription_status(self, subscription_id: int, status: str):
+        """Обновление статуса подписки"""
         try:
             async with self.pool.acquire() as conn:
-                payment_id = await conn.fetchval('''
-                    INSERT INTO payments 
-                    (user_id, product_id, amount, payment_method, external_payment_id, status)
-                    VALUES ($1, $2, $3, $4, $5, 'pending')
-                    RETURNING id
-                ''', user_id, product_id, amount, payment_method, external_id)
-                return payment_id
+                await conn.execute(
+                    'UPDATE subscriptions SET status = $1 WHERE id = $2',
+                    status, subscription_id
+                )
         except Exception as e:
-            logger.error(f"❌ Error creating payment: {e}")
+            logger.error(f"❌ Error updating subscription status: {e}")
             raise
-
-    async def update_payment_status(self, payment_id: int, status: str, external_id: str = None):
-        """Обновление статуса платежа"""
-        try:
-            async with self.pool.acquire() as conn:
-                await conn.execute('''
-                    UPDATE payments 
-                    SET status = $1, external_payment_id = COALESCE($2, external_payment_id),
-                    updated_at = CURRENT_TIMESTAMP
-                    WHERE id = $3
-                ''', status, external_id, payment_id)
-
-                # Если платеж успешный, обновляем статистику пользователя
-                if status == 'success':
-                    await conn.execute('''
-                        UPDATE users 
-                        SET total_payments = total_payments + 1,
-                        total_spent = total_spent + (SELECT amount FROM payments WHERE id = $1)
-                        WHERE user_id = (SELECT user_id FROM payments WHERE id = $1)
-                    ''', payment_id)
-        except Exception as e:
-            logger.error(f"❌ Error updating payment status: {e}")
-            raise
-
-    async def get_payment_history(self, user_id: int) -> List[Dict]:
-        """Получение истории платежей пользователя"""
-        try:
-            async with self.pool.acquire() as conn:
-                rows = await conn.fetch('''
-                    SELECT p.*, pr.name as product_name
-                    FROM payments p
-                    JOIN products pr ON p.product_id = pr.product_id
-                    WHERE p.user_id = $1
-                    ORDER BY p.created_at DESC
-                ''', user_id)
-                return [dict(row) for row in rows]
-        except Exception as e:
-            logger.error(f"❌ Error getting payment history: {e}")
-            return []
 
     # === STATISTICS METHODS ===
 
     async def get_statistics(self) -> Dict:
-        """Получение базовой статистики"""
+        """Получение статистики"""
         try:
             async with self.pool.acquire() as conn:
                 # Общее количество пользователей
@@ -458,61 +277,61 @@ class Database:
                     LIMIT 5
                 ''')
 
+                # Последние подписки (7 дней)
+                recent_subscriptions = await conn.fetch('''
+                    SELECT COUNT(*) 
+                    FROM subscriptions 
+                    WHERE purchase_date >= CURRENT_DATE - INTERVAL '7 days'
+                ''')
+
                 return {
                     'total_users': total_users,
                     'active_subscriptions': active_subs,
                     'total_revenue': total_revenue,
-                    'popular_products': [dict(row) for row in popular_products]
+                    'popular_products': [dict(row) for row in popular_products],
+                    'recent_subscriptions': recent_subscriptions[0]['count'] if recent_subscriptions else 0
                 }
         except Exception as e:
             logger.error(f"❌ Error getting statistics: {e}")
             return {}
 
-    async def get_advanced_statistics(self) -> Dict:
-        """Получение расширенной статистики"""
+    async def get_detailed_statistics(self) -> Dict:
+        """Получение детальной статистики"""
         try:
             async with self.pool.acquire() as conn:
-                # Статистика по статусам подписок
-                subscription_stats = await conn.fetch('''
-                    SELECT status, COUNT(*) as count
-                    FROM subscriptions 
-                    GROUP BY status
-                ''')
-
-                # Статистика по статусам платежей
-                payment_stats = await conn.fetch('''
-                    SELECT status, COUNT(*) as count, COALESCE(SUM(amount), 0) as total_amount
-                    FROM payments 
-                    GROUP BY status
-                ''')
-
-                # Статистика по пользователям
-                user_stats = await conn.fetch('''
+                # Статистика по продуктам
+                product_stats = await conn.fetch('''
                     SELECT 
-                        COUNT(*) as total_users,
-                        COUNT(CASE WHEN bot_status = 'active' THEN 1 END) as active_users,
-                        COUNT(CASE WHEN bot_status = 'inactive' THEN 1 END) as inactive_users,
-                        COUNT(CASE WHEN last_activity >= CURRENT_DATE - INTERVAL '7 days' THEN 1 END) as recent_users
-                    FROM users
+                        p.name,
+                        COUNT(s.id) as total_sales,
+                        COALESCE(SUM(p.price), 0) as total_revenue,
+                        COUNT(CASE WHEN s.status = 'active' THEN 1 END) as active_subs
+                    FROM products p
+                    LEFT JOIN subscriptions s ON p.product_id = s.product_id
+                    WHERE p.is_active = TRUE
+                    GROUP BY p.name, p.price
+                    ORDER BY total_revenue DESC
                 ''')
 
-                # Топ пользователей по тратам
-                top_spenders = await conn.fetch('''
-                    SELECT first_name, last_name, username, total_spent
-                    FROM users 
-                    WHERE total_spent > 0
-                    ORDER BY total_spent DESC 
-                    LIMIT 10
+                # Статистика по дням (последние 30 дней)
+                daily_stats = await conn.fetch('''
+                    SELECT 
+                        DATE(purchase_date) as date,
+                        COUNT(*) as subscriptions_count,
+                        COALESCE(SUM(p.price), 0) as daily_revenue
+                    FROM subscriptions s
+                    JOIN products p ON s.product_id = p.product_id
+                    WHERE purchase_date >= CURRENT_DATE - INTERVAL '30 days'
+                    GROUP BY DATE(purchase_date)
+                    ORDER BY date DESC
                 ''')
 
                 return {
-                    'subscription_stats': [dict(row) for row in subscription_stats],
-                    'payment_stats': [dict(row) for row in payment_stats],
-                    'user_stats': dict(user_stats[0]) if user_stats else {},
-                    'top_spenders': [dict(row) for row in top_spenders]
+                    'product_stats': [dict(row) for row in product_stats],
+                    'daily_stats': [dict(row) for row in daily_stats]
                 }
         except Exception as e:
-            logger.error(f"❌ Error getting advanced statistics: {e}")
+            logger.error(f"❌ Error getting detailed statistics: {e}")
             return {}
 
     # === REMINDER METHODS ===
@@ -591,6 +410,35 @@ class Database:
         except Exception as e:
             logger.error(f"❌ Error getting subscriptions expiring soon: {e}")
             return []
+
+    # === PAYMENT METHODS ===
+
+    async def create_payment_record(self, user_id: int, product_id: str, amount: int, payment_data: Dict = None) -> int:
+        """Создание записи о платеже"""
+        try:
+            async with self.pool.acquire() as conn:
+                payment_id = await conn.fetchval('''
+                    INSERT INTO payments (user_id, product_id, amount, payment_data)
+                    VALUES ($1, $2, $3, $4)
+                    RETURNING id
+                ''', user_id, product_id, amount, payment_data)
+                return payment_id
+        except Exception as e:
+            logger.error(f"❌ Error creating payment record: {e}")
+            raise
+
+    async def update_payment_status(self, payment_id: int, status: str, external_id: str = None):
+        """Обновление статуса платежа"""
+        try:
+            async with self.pool.acquire() as conn:
+                await conn.execute('''
+                    UPDATE payments 
+                    SET status = $1, external_id = $2, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = $3
+                ''', status, external_id, payment_id)
+        except Exception as e:
+            logger.error(f"❌ Error updating payment status: {e}")
+            raise
 
     # === UTILITY METHODS ===
 

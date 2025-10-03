@@ -76,13 +76,6 @@ async def process_payment(callback_query: types.CallbackQuery, state: FSMContext
             )
             return
 
-        # Создаем подписку со статусом "new"
-        await db.create_subscription_with_status(
-            user_id=callback_query.from_user.id,
-            product_id=product_id,
-            status='new'
-        )
-
         payment_text = (
             f"🔄 Оформление покупки: {product['name']}\n"
             f"💵 Сумма: {product['price']} руб.\n\n"
@@ -97,8 +90,7 @@ async def process_payment(callback_query: types.CallbackQuery, state: FSMContext
             f"🛒 Новая заявка на покупку!\n"
             f"👤 Пользователь: @{callback_query.from_user.username or 'No username'}\n"
             f"📦 Продукт: {product['name']}\n"
-            f"💵 Сумма: {product['price']} руб.\n"
-            f"📊 Статус: Новая заявка"
+            f"💵 Сумма: {product['price']} руб."
         )
         await bot.send_message(ADMIN_ID, admin_notification)
 
